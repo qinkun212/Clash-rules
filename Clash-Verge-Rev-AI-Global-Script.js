@@ -4,11 +4,10 @@ function main(config) {
   // Clash Verge Rev - AI 独立分流
   //
   // 🤖 ChatGPT
-  // 💎 Gemini
+  // 🌐 Google / Gemini（含 YouTube、Gmail、Drive 等）
   // 🟠 Claude
   // 🧠 AI Other
-  // 📺 YouTube（复用机场已有分组，否则新建）
-  // Google 普通服务走原机场默认代理，不新建 Google 分组
+  // Google 生态共用同一节点，其他流量沿用机场默认规则
   //
   // AI 节点显示：
   // 🇺🇸 美国
@@ -55,43 +54,68 @@ function main(config) {
     interval: 86400
   };
 
+  config["rule-providers"]["AI-Google"] = {
+    type: "http",
+    behavior: "classical",
+    url: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Google/Google.yaml",
+    path: "./ruleset/ai/Google.yaml",
+    interval: 86400
+  };
+
   // ==================================================
   // 2. 读取现有策略组
   // ==================================================
 
   config["proxy-groups"] = config["proxy-groups"] || [];
 
-  const aiGroupNames = [
-    "🤖 ChatGPT",
-    "💎 Gemini",
-    "🟠 Claude",
-    "🧠 AI Other"
-  ];
+  const googleGroup = "🌐 Google / Gemini";
+  const aiGroupNames = ["🤖 ChatGPT", googleGroup, "🟠 Claude", "🧠 AI Other"];
 
-  config["proxy-groups"] = config["proxy-groups"].filter(
-    group => !aiGroupNames.includes(group.name)
-  );
-
-  // ==================================================
-  // 3. 迁移机场原来的 OpenAi
-  // ==================================================
-
-  const OLD_OPENAI_GROUP = "🤖 OpenAi";
-  const NEW_OPENAI_GROUP = "🤖 ChatGPT";
-
-  for (const group of config["proxy-groups"]) {
-    if (Array.isArray(group.proxies)) {
-      group.proxies = group.proxies.map(proxy =>
-        proxy === OLD_OPENAI_GROUP
-          ? NEW_OPENAI_GROUP
-          : proxy
-      );
+  // Merge only explicitly named Google/Gemini/YouTube groups.
+  // Redirect references before replacing groups to avoid dangling targets.
+  const aliases = new Map([
+    ["🤖 OpenAi", "🤖 ChatGPT"],
+    ["💎 Gemini", googleGroup],
+    ["📺 YouTube", googleGroup]
+  ]);
+  for (const g of config["proxy-groups"]) {
+    const label = g.name.trim().replace(/^[^A-Za-z\u4e00-\u9fff]+/, "").trim();
+    if (/^(?:google|gemini|google\s*[/&+]\s*gemini|youtube(?:\s*music)?|谷歌|油管|油土鳖|油土鱉)$/i.test(label)) {
+      if (g.name !== googleGroup) aliases.set(g.name, googleGroup);
     }
   }
-
-  config["proxy-groups"] = config["proxy-groups"].filter(
-    group => group.name !== OLD_OPENAI_GROUP
-  );
+  const remap = name => aliases.get(name) || name;
+  const remapRule = rule => {
+    if (typeof rule !== "string") return rule;
+    // Policy is the last field, or the field before trailing rule options.
+    const parts = rule.split(",");
+    let i = parts.length - 1;
+    while (i > 1 && /^(?:no-resolve|src|dst|tcp|udp)$/i.test(parts[i].trim())) i--;
+    if (i > 0 && aliases.has(parts[i].trim())) {
+      parts[i] = remap(parts[i].trim());
+      return parts.join(",");
+    }
+    return rule;
+  };
+  config["proxy-groups"] = config["proxy-groups"]
+    .filter(g => !aiGroupNames.includes(g.name) && !aliases.has(g.name))
+    .map(g => {
+      if (Array.isArray(g.proxies)) {
+        g.proxies = Array.from(new Set(g.proxies.map(remap)));
+      }
+      return g;
+    });
+  // Preserve references in sub-rules and dialer-proxy if present.
+  if (config["sub-rules"] && typeof config["sub-rules"] === "object") {
+    for (const key of Object.keys(config["sub-rules"])) {
+      if (Array.isArray(config["sub-rules"][key])) {
+        config["sub-rules"][key] = config["sub-rules"][key].map(remapRule);
+      }
+    }
+  }
+  for (const p of config.proxies || []) {
+    if (typeof p["dialer-proxy"] === "string") p["dialer-proxy"] = remap(p["dialer-proxy"]);
+  }
 
   // ==================================================
   // 4. AI 节点过滤
@@ -151,7 +175,7 @@ function main(config) {
       "exclude-filter": aiNodeExcludeFilter
     },
     {
-      name: "💎 Gemini",
+      name: googleGroup,
       type: "select",
       "include-all": true,
       filter: aiNodeFilter,
@@ -173,44 +197,6 @@ function main(config) {
     }
   ];
 
-  // YouTube：复用已有名称，保留其他规则对该组的引用。
-  // 改用所有非游戏实际节点，不限制地区，不保留可能绕过过滤的嵌套组。
-  const existingYouTube = config["proxy-groups"].find(group =>
-    /youtube|油管|油土鳖|油土鱉/i.test(group.name) &&
-    !/music|音乐|音樂|游戏|遊戲|gaming/i.test(group.name)
-  );
-  const youtubeName = existingYouTube ? existingYouTube.name : "📺 YouTube";
-  const youtubeGroup = {
-    name: youtubeName,
-    type: "select",
-    "include-all": true,
-    "exclude-filter": aiNodeExcludeFilter
-  };
-  if (existingYouTube) {
-    config["proxy-groups"] = config["proxy-groups"].map(group =>
-      group.name === youtubeName ? youtubeGroup : group
-    );
-  } else {
-    aiGroups.push(youtubeGroup);
-  }
-
-  // Google 默认出口：优先复用常见的机场手动代理组，否则采用原 MATCH 的有效代理策略。
-  // 找不到可靠目标时保留原机场规则，不创建额外 Google 分组。
-  const originalGroups = config["proxy-groups"];
-  const defaultGroup = originalGroups.find(group =>
-    /^(?:[^\p{L}\p{N}]*)(?:代理|默认代理|節點選擇|节点选择|手动选择|手動選擇|proxy|proxies|proxy select|manual|default proxy)$/iu.test(group.name.trim())
-  );
-  const matchRule = (config["rules"] || []).find(rule =>
-    typeof rule === "string" && /^MATCH,/.test(rule)
-  );
-  const matchTarget = matchRule ? matchRule.split(",")[1].trim() : "";
-  const knownTargets = originalGroups.map(group => group.name)
-    .concat((config.proxies || []).map(proxy => proxy.name));
-  const defaultTarget = defaultGroup ? defaultGroup.name :
-    (knownTargets.includes(matchTarget) &&
-     !/google|youtube|chatgpt|openai|gemini|claude|ai other/i.test(matchTarget)
-      ? matchTarget : "");
-
   config["proxy-groups"] =
     aiGroups.concat(config["proxy-groups"]);
 
@@ -227,13 +213,13 @@ function main(config) {
     "DOMAIN-SUFFIX,sora.com,🤖 ChatGPT",
 
     // Gemini
-    "DOMAIN,gemini.google.com,💎 Gemini",
-    "DOMAIN,aistudio.google.com,💎 Gemini",
-    "DOMAIN,generativelanguage.googleapis.com,💎 Gemini",
-    "DOMAIN,robinfrontend-pa.googleapis.com,💎 Gemini",
-    "DOMAIN-SUFFIX,geller-pa.googleapis.com,💎 Gemini",
-    "DOMAIN,alkalicore-pa.clients6.google.com,💎 Gemini",
-    "DOMAIN,cloudcode-pa.googleapis.com,💎 Gemini",
+    "DOMAIN,gemini.google.com,🌐 Google / Gemini",
+    "DOMAIN,aistudio.google.com,🌐 Google / Gemini",
+    "DOMAIN,generativelanguage.googleapis.com,🌐 Google / Gemini",
+    "DOMAIN,robinfrontend-pa.googleapis.com,🌐 Google / Gemini",
+    "DOMAIN-SUFFIX,geller-pa.googleapis.com,🌐 Google / Gemini",
+    "DOMAIN,alkalicore-pa.clients6.google.com,🌐 Google / Gemini",
+    "DOMAIN,cloudcode-pa.googleapis.com,🌐 Google / Gemini",
 
     // Claude
     "DOMAIN-SUFFIX,claude.ai,🟠 Claude",
@@ -264,19 +250,18 @@ function main(config) {
     "DOMAIN,copilot.microsoft.com,🧠 AI Other",
     "DOMAIN-SUFFIX,githubcopilot.com,🧠 AI Other",
 
-    // AI 专属域名先于共享域名；Claude 登录不被 OpenAI 的 auth0.com 抢占。
-    ...["DOMAIN-SUFFIX,youtube.com","DOMAIN-SUFFIX,youtu.be","DOMAIN-SUFFIX,googlevideo.com","DOMAIN-SUFFIX,ytimg.com","DOMAIN-SUFFIX,youtube-nocookie.com","DOMAIN,youtubei.googleapis.com","DOMAIN,youtube.googleapis.com","DOMAIN,youtubeembeddedplayer.googleapis.com"].map(rule => rule + "," + youtubeName),
-
-    // Gemini 共享 API：恢复原有分流，优先于普通 Google。
-    "DOMAIN-SUFFIX,apis.google.com,💎 Gemini",
-    "RULE-SET,AI-Gemini,💎 Gemini",
-
-    // YouTube 专属及上游覆盖，先于普通 Google。
-    "RULE-SET,AI-YouTube," + youtubeName,
-
-    // 普通 Google 服务跟随原机场默认出口；保留机场已有 Google 组，不新建。
-    ...(defaultTarget ? ["google.com","googleapis.com","gstatic.com","googleusercontent.com","gmail.com","googlemail.com","google.co.jp","google.com.hk","google.com.tw","google.com.sg","google.co.kr","google.co.uk","google.de","google.fr","google.cn"]
-      .map(domain => "DOMAIN-SUFFIX," + domain + "," + defaultTarget) : []),
+    // Google / Gemini / YouTube share a single egress.
+    ...["youtube.com","youtu.be","googlevideo.com","ytimg.com","youtube-nocookie.com",
+        "youtubei.googleapis.com","youtube.googleapis.com","youtubeembeddedplayer.googleapis.com",
+        "apis.google.com","google.com","googleapis.com","gstatic.com","googleusercontent.com",
+        "gmail.com","googlemail.com","google.co.jp","google.com.hk","google.com.tw",
+        "google.com.sg","google.co.kr","google.co.uk","google.de","google.fr","google.cn",
+        "ggpht.com","gvt1.com","gvt2.com","1e100.net","google.dev","google","goog","deepmind.com",
+        "googleadservices.com","google-analytics.com","doubleclick.net","recaptcha.net"]
+      .map(domain => "DOMAIN-SUFFIX," + domain + "," + googleGroup),
+    "RULE-SET,AI-Gemini," + googleGroup,
+    "RULE-SET,AI-YouTube," + googleGroup,
+    "RULE-SET,AI-Google," + googleGroup,
 
     // 共享第三方和兜底规则最后匹配。
     "RULE-SET,AI-Claude,🟠 Claude",
@@ -284,25 +269,9 @@ function main(config) {
   ];
 
   // ==================================================
-  // 7. 机场原有规则
+  // 7. 保留原规则并迁移旧策略组引用
   // ==================================================
-
-  let oldRules = config["rules"] || [];
-
-  // ==================================================
-  // 8. 旧 OpenAi 规则迁移
-  // ==================================================
-
-  oldRules = oldRules.map(rule => {
-    if (typeof rule !== "string") {
-      return rule;
-    }
-
-    return rule.replace(
-      /,🤖 OpenAi(?=,|$)/g,
-      ",🤖 ChatGPT"
-    );
-  });
+  const oldRules = (config["rules"] || []).map(remapRule);
 
   // ==================================================
   // 9. AI 规则置顶
