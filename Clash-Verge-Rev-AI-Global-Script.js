@@ -267,8 +267,8 @@ function main(config) {
     // AI 专属域名先于共享域名；Claude 登录不被 OpenAI 的 auth0.com 抢占。
     ...["DOMAIN-SUFFIX,youtube.com","DOMAIN-SUFFIX,youtu.be","DOMAIN-SUFFIX,googlevideo.com","DOMAIN-SUFFIX,ytimg.com","DOMAIN-SUFFIX,youtube-nocookie.com","DOMAIN,youtubei.googleapis.com","DOMAIN,youtube.googleapis.com","DOMAIN,youtubeembeddedplayer.googleapis.com"].map(rule => rule + "," + youtubeName),
 
-    // 通用 Google API（Gemini 上游集合包含 apis.google.com）。
-    ...(defaultTarget ? ["DOMAIN-SUFFIX,apis.google.com," + defaultTarget] : []),
+    // Gemini 共享 API：恢复原有分流，优先于普通 Google。
+    "DOMAIN-SUFFIX,apis.google.com,💎 Gemini",
     "RULE-SET,AI-Gemini,💎 Gemini",
 
     // YouTube 专属及上游覆盖，先于普通 Google。
