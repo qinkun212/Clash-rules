@@ -7,6 +7,8 @@ function main(config) {
   // 💎 Gemini
   // 🟠 Claude
   // 🧠 AI Other
+  // 📺 YouTube（复用机场已有分组，否则新建）
+  // Google 普通服务走原机场默认代理，不新建 Google 分组
   //
   // AI 节点显示：
   // 🇺🇸 美国
@@ -42,6 +44,14 @@ function main(config) {
     behavior: "classical",
     url: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Claude/Claude.yaml",
     path: "./ruleset/ai/Claude.yaml",
+    interval: 86400
+  };
+
+  config["rule-providers"]["AI-YouTube"] = {
+    type: "http",
+    behavior: "classical",
+    url: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/YouTube/YouTube.yaml",
+    path: "./ruleset/ai/YouTube.yaml",
     interval: 86400
   };
 
@@ -163,6 +173,44 @@ function main(config) {
     }
   ];
 
+  // YouTube：复用已有名称，保留其他规则对该组的引用。
+  // 改用所有非游戏实际节点，不限制地区，不保留可能绕过过滤的嵌套组。
+  const existingYouTube = config["proxy-groups"].find(group =>
+    /youtube|油管|油土鳖|油土鱉/i.test(group.name) &&
+    !/music|音乐|音樂|游戏|遊戲|gaming/i.test(group.name)
+  );
+  const youtubeName = existingYouTube ? existingYouTube.name : "📺 YouTube";
+  const youtubeGroup = {
+    name: youtubeName,
+    type: "select",
+    "include-all": true,
+    "exclude-filter": aiNodeExcludeFilter
+  };
+  if (existingYouTube) {
+    config["proxy-groups"] = config["proxy-groups"].map(group =>
+      group.name === youtubeName ? youtubeGroup : group
+    );
+  } else {
+    aiGroups.push(youtubeGroup);
+  }
+
+  // Google 默认出口：优先复用常见的机场手动代理组，否则采用原 MATCH 的有效代理策略。
+  // 找不到可靠目标时保留原机场规则，不创建额外 Google 分组。
+  const originalGroups = config["proxy-groups"];
+  const defaultGroup = originalGroups.find(group =>
+    /^(?:[^\p{L}\p{N}]*)(?:代理|默认代理|節點選擇|节点选择|手动选择|手動選擇|proxy|proxies|proxy select|manual|default proxy)$/iu.test(group.name.trim())
+  );
+  const matchRule = (config["rules"] || []).find(rule =>
+    typeof rule === "string" && /^MATCH,/.test(rule)
+  );
+  const matchTarget = matchRule ? matchRule.split(",")[1].trim() : "";
+  const knownTargets = originalGroups.map(group => group.name)
+    .concat((config.proxies || []).map(proxy => proxy.name));
+  const defaultTarget = defaultGroup ? defaultGroup.name :
+    (knownTargets.includes(matchTarget) &&
+     !/google|youtube|chatgpt|openai|gemini|claude|ai other/i.test(matchTarget)
+      ? matchTarget : "");
+
   config["proxy-groups"] =
     aiGroups.concat(config["proxy-groups"]);
 
@@ -177,7 +225,6 @@ function main(config) {
     "DOMAIN-SUFFIX,oaistatic.com,🤖 ChatGPT",
     "DOMAIN-SUFFIX,oaiusercontent.com,🤖 ChatGPT",
     "DOMAIN-SUFFIX,sora.com,🤖 ChatGPT",
-    "RULE-SET,AI-OpenAI,🤖 ChatGPT",
 
     // Gemini
     "DOMAIN,gemini.google.com,💎 Gemini",
@@ -187,13 +234,19 @@ function main(config) {
     "DOMAIN-SUFFIX,geller-pa.googleapis.com,💎 Gemini",
     "DOMAIN,alkalicore-pa.clients6.google.com,💎 Gemini",
     "DOMAIN,cloudcode-pa.googleapis.com,💎 Gemini",
-    "RULE-SET,AI-Gemini,💎 Gemini",
 
     // Claude
     "DOMAIN-SUFFIX,claude.ai,🟠 Claude",
     "DOMAIN-SUFFIX,claude.com,🟠 Claude",
     "DOMAIN-SUFFIX,anthropic.com,🟠 Claude",
-    "RULE-SET,AI-Claude,🟠 Claude",
+    "DOMAIN,anthropic.auth0.com,🟠 Claude",
+    "DOMAIN,bridge.claudeusercontent.com,🟠 Claude",
+    "DOMAIN-SUFFIX,claudeusercontent.com,🟠 Claude",
+    "DOMAIN-SUFFIX,clau.de,🟠 Claude",
+    "DOMAIN-SUFFIX,claudemcpclient.com,🟠 Claude",
+    "DOMAIN-SUFFIX,claudemcpcontent.com,🟠 Claude",
+    "DOMAIN,servd-anthropic-website.b-cdn.net,🟠 Claude",
+    "DOMAIN,anthropic.com.cdn.cloudflare.net,🟠 Claude",
 
     // Grok / xAI
     "DOMAIN-SUFFIX,grok.com,🧠 AI Other",
@@ -209,7 +262,25 @@ function main(config) {
 
     // Microsoft / GitHub Copilot
     "DOMAIN,copilot.microsoft.com,🧠 AI Other",
-    "DOMAIN-SUFFIX,githubcopilot.com,🧠 AI Other"
+    "DOMAIN-SUFFIX,githubcopilot.com,🧠 AI Other",
+
+    // AI 专属域名先于共享域名；Claude 登录不被 OpenAI 的 auth0.com 抢占。
+    ...["DOMAIN-SUFFIX,youtube.com","DOMAIN-SUFFIX,youtu.be","DOMAIN-SUFFIX,googlevideo.com","DOMAIN-SUFFIX,ytimg.com","DOMAIN-SUFFIX,youtube-nocookie.com","DOMAIN,youtubei.googleapis.com","DOMAIN,youtube.googleapis.com","DOMAIN,youtubeembeddedplayer.googleapis.com"].map(rule => rule + "," + youtubeName),
+
+    // 通用 Google API（Gemini 上游集合包含 apis.google.com）。
+    ...(defaultTarget ? ["DOMAIN-SUFFIX,apis.google.com," + defaultTarget] : []),
+    "RULE-SET,AI-Gemini,💎 Gemini",
+
+    // YouTube 专属及上游覆盖，先于普通 Google。
+    "RULE-SET,AI-YouTube," + youtubeName,
+
+    // 普通 Google 服务跟随原机场默认出口；保留机场已有 Google 组，不新建。
+    ...(defaultTarget ? ["google.com","googleapis.com","gstatic.com","googleusercontent.com","gmail.com","googlemail.com","google.co.jp","google.com.hk","google.com.tw","google.com.sg","google.co.kr","google.co.uk","google.de","google.fr","google.cn"]
+      .map(domain => "DOMAIN-SUFFIX," + domain + "," + defaultTarget) : []),
+
+    // 共享第三方和兜底规则最后匹配。
+    "RULE-SET,AI-Claude,🟠 Claude",
+    "RULE-SET,AI-OpenAI,🤖 ChatGPT"
   ];
 
   // ==================================================
